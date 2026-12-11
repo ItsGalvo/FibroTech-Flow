@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fibrotech · Monitoramento do Leito</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <span class="brand-name">Fibrotech</span>
+                <span class="brand-sub">Leito Fluidizado · Trilha 3</span>
+            </div>
+
+            <div class="status-pill" aria-live="polite">
+                <span id="status-dot" class="status-dot {% if coletor_ativo %}status-dot--live{% else %}status-dot--idle{% endif %}"></span>
+                <span id="status-text">
+                    {% if coletor_ativo %}
+                        Coletando · ao vivo
+                    {% elif ultimo_timestamp %}
+                        Coletor inativo · {{ ultimo_timestamp }}
+                    {% else %}
+                        Aguardando leituras
+                    {% endif %}
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <main class="page-shell">
+        <section class="toolbar" aria-label="Filtros e exportação">
+            <form method="get" class="filter-form">
+                <label for="material" class="filter-label">Material</label>
+                <select name="material" id="material" class="field-select">
+                    <option value="" {% if material == "" %}selected{% endif %}>Todos os materiais</option>
+                    {% for mat in materiais %}
+                        <option value="{{ mat }}" {% if mat == material %}selected{% endif %}>{{ mat }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-copper">Filtrar</button>
+                <a href="{{ url_for('exportar', material=material or None) }}" class="btn btn-export">Exportar CSV</a>
+                {% if material %}
+                    <a href="{{ url_for('index') }}" class="btn btn-ghost">Limpar</a>
+                {% endif %}
+            </form>
+
+            <div class="toolbar-meta mono">
+                <span><span id="meta-total">{{ total_leituras }}</span> leituras</span>
+                <span>Última: <span id="meta-ultima">{{ ultimo_timestamp or '—' }}</span></span>
+            </div>
+        </section>
+
+        {% if leituras %}
+            <section class="telemetry-grid" aria-label="Telemetria atual e médias">
+                <article class="metric-card metric-card--peso">
+                    <div class="metric-label">
+                        <span>Peso atual</span>
+                        <span>HX711</span>
+                    </div>
+                    <div class="metric-primary mono">
+                        <span id="val-peso">{{ "%.2f"|format(peso_atual) }}</span>
+                        <span class="unit">g</span>
+                    </div>
+                    <div class="metric-sub">
+                        Média sessão: <strong id="stat-peso-avg" class="mono">{{ "%.2f"|format(avg_peso) }} g</strong>
+                    </div>
+                </article>
+
+                <article class="metric-card metric-card--freq">
+                    <div class="metric-label">
+                        <span>Frequência</span>
+                        <span>MPU6050</span>
+                    </div>
+                    <div class="metric-primary mono">
+                        <span id="val-freq">{{ "%.2f"|format(freq_atual) }}</span>
+                        <span class="unit">Hz</span>
+                    </div>
+                    <div class="metric-sub">
+                        Média sessão: <strong id="stat-freq-avg" class="mono">{{ "%.2f"|format(avg_freqhz) }} Hz</strong>
+                    </div>
+                </article>
+
+                <article class="metric-card metric-card--presenca">
+                    <div class="metric-label">
+                        <span>Presença</span>
+                        <span>HC-SR501</span>
+                    </div>
+                    <div class="metric-primary">
+                        <span id="val-presenca" class="{% if presenca_atual == 1 %}state-on{% else %}state-off{% endif %}">
+                            {% if presenca_atual == 1 %}Detectada{% else %}Ausente{% endif %}
+                        </span>
+                    </div>
+                    <div class="metric-sub">
+                        Ocorrência: <strong id="stat-presenca" class="mono">{{ "%.1f"|format(presenca_pct) }}%</strong>
+                    </div>
+                </article>
+
+                <article class="metric-card metric-card--rpm">
+                    <div class="metric-label">
+                        <span>Ventoinha</span>
+                        <span>RPM</span>
+                    </div>
+                    <div class="metric-primary mono">
+                        <svg id="fan-icon" class="fan-svg {% if fan_rpm > 0 %}fan-svg--spin{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                            <circle cx="12" cy="12" r="2.2"/>
+                            <path d="M12 9.8C12 6.5 14.5 4 16.5 5.2C18.2 6.2 17 9.4 14.2 10.6"/>
+                            <path d="M14.2 12C17.5 12 20 14.5 18.8 16.5C17.8 18.2 14.6 17 13.4 14.2"/>
+                            <path d="M12 14.2C12 17.5 9.5 20 7.5 18.8C5.8 17.8 7 14.6 9.8 13.4"/>
+                            <path d="M9.8 12C6.5 12 4 9.5 5.2 7.5C6.2 5.8 9.4 7 10.6 9.8"/>
+                        </svg>
+                        <span id="rpm-value">{{ fan_rpm }}</span>
+                        <span class="unit">RPM</span>
+                    </div>
+                    <div class="metric-sub">
+                        Amostras: <strong id="stat-total" class="mono">{{ total_leituras }}</strong>
+                    </div>
+                </article>
+            </section>
+
+            <section class="charts-grid" aria-label="Séries temporais">
+                <div class="panel-card">
+                    <div class="panel-header">
+                        <span class="panel-title">Peso (g) · últimas {{ datas | length }} leituras</span>
+                        <span id="chart-peso-atual" class="panel-value mono">{{ "%.2f"|format(peso_atual) }} g</span>
+                    </div>
+                    <div class="chart-body">
+                        <canvas id="peso" class="chart-canvas"></canvas>
+                    </div>
+                </div>
+
+                <div class="panel-card">
+                    <div class="panel-header">
+                        <span class="panel-title">Frequência (Hz) · últimas {{ datas | length }} leituras</span>
+                        <span id="chart-freq-atual" class="panel-value mono">{{ "%.2f"|format(freq_atual) }} Hz</span>
+                    </div>
+                    <div class="chart-body">
+                        <canvas id="freqhz" class="chart-canvas"></canvas>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel-card" aria-label="Tabela de leituras">
+                <div class="panel-header">
+                    <span class="panel-title">Registro: {{ material or 'Todos os materiais' }}</span>
+                    <span class="panel-value mono">Página {{ pagina }} / {{ total_paginas }}</span>
+                </div>
+                <div class="table-responsive">
+                    <table id="leituras-table" class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Data/Hora</th>
+                                <th>Material</th>
+                                <th class="num">Peso (g)</th>
+                                <th class="num">Frequência (Hz)</th>
+                                <th class="center">Presença</th>
+                            </tr>
+                        </thead>
+                        <tbody id="leituras-tbody">
+                            {% for l in leituras %}
+                            <tr>
+                                <td class="mono">{{ l.timestamp }}</td>
+                                <td>{{ l.material }}</td>
+                                <td class="num mono">{{ "%.2f"|format(l.peso) }}</td>
+                                <td class="num mono">{{ "%.2f"|format(l.frequencia_hz) }}</td>
+                                <td class="center">
+                                    {% if l.presenca == 1 %}
+                                        <span class="tag tag-sim">Sim</span>
+                                    {% else %}
+                                        <span class="tag tag-nao">Não</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            {% if total_paginas > 1 %}
+            <nav aria-label="Paginação de leituras">
+                <ul id="pagination" class="pagination-bar">
+                    <li class="page-item {% if pagina <= 1 %}disabled{% endif %}">
+                        <a class="page-link" href="{{ url_for('index', material=material or None, pagina=pagina - 1) }}" aria-label="Anterior">&laquo;</a>
+                    </li>
+                    {% for p in paginas_visiveis %}
+                        {% if p is none %}
+                            <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+                        {% else %}
+                            <li class="page-item {% if p == pagina %}active{% endif %}">
+                                <a class="page-link" href="{{ url_for('index', material=material or None, pagina=p) }}">{{ p }}</a>
+                            </li>
+                        {% endif %}
+                    {% endfor %}
+                    <li class="page-item {% if pagina >= total_paginas %}disabled{% endif %}">
+                        <a class="page-link" href="{{ url_for('index', material=material or None, pagina=pagina + 1) }}" aria-label="Próxima">&raquo;</a>
+                    </li>
+                </ul>
+            </nav>
+            {% endif %}
+
+        {% else %}
+            <div class="empty-box">
+                Nenhuma leitura encontrada para o filtro atual. Inicie o coletor ou limpe o filtro de material.
+            </div>
+        {% endif %}
+    </main>
+
+    <script>
+        (function () {
+            const MATERIAL_ATUAL = {{ material | tojson }};
+            const PAGINA_ATUAL = {{ pagina | tojson }};
+            const API_URL = {{ url_for('api_dados') | tojson }};
+            const TEM_LEITURAS = {{ (leituras | length > 0) | tojson }};
+
+            let seriesAtuais = {
+                labels: {{ datas | tojson }},
+                pesos: {{ pesos | tojson }},
+                freqhz: {{ freqhz | tojson }}
+            };
+
+            function desenharSerie(canvasId, labels, dados, corLinha, corArea) {
+                const canvas = document.getElementById(canvasId);
+                if (!canvas || !canvas.getContext) return;
+
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                const rect = canvas.getBoundingClientRect();
+                const largura = Math.max(260, Math.floor(rect.width || canvas.clientWidth || 360));
+                const altura = Math.max(170, Math.floor(rect.height || 195));
+
+                canvas.width = Math.floor(largura * dpr);
+                canvas.height = Math.floor(altura * dpr);
+
+                const ctx = canvas.getContext('2d');
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                ctx.clearRect(0, 0, largura, altura);
+
+                if (!dados || dados.length === 0) {
+                    ctx.fillStyle = '#a89f8e';
+                    ctx.font = '12px sans-serif';
+                    ctx.fillText('Sem amostras disponíveis', 12, 24);
+                    return;
+                }
+
+                const padTop = 12;
+                const padBottom = 24;
+                const padLeft = 48;
+                const padRight = 12;
+                const plotW = Math.max(40, largura - padLeft - padRight);
+                const plotH = Math.max(40, altura - padTop - padBottom);
+
+                let minVal = Math.min(...dados);
+                let maxVal = Math.max(...dados);
+                if (maxVal === minVal) {
+                    minVal -= 1;
+                    maxVal += 1;
+                } else {
+                    const margem = (maxVal - minVal) * 0.08;
+                    minVal -= margem;
+                    maxVal += margem;
+                }
+                const span = maxVal - minVal;
+
+                ctx.strokeStyle = 'rgba(237, 230, 217, 0.08)';
+                ctx.lineWidth = 1;
+                ctx.font = '11px ui-monospace, monospace';
+                ctx.fillStyle = '#a89f8e';
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'middle';
+
+                for (let i = 0; i <= 2; i++) {
+                    const y = Math.round(padTop + (plotH * i) / 2) + 0.5;
+                    ctx.beginPath();
+                    ctx.moveTo(padLeft, y);
+                    ctx.lineTo(largura - padRight, y);
+                    ctx.stroke();
+
+                    const val = maxVal - (span * i) / 2;
+                    ctx.fillText(val.toFixed(1), padLeft - 6, y);
+                }
+
+                const pontos = dados.map((val, idx) => {
+                    const x = dados.length === 1
+                        ? padLeft + plotW / 2
+                        : padLeft + (idx / (dados.length - 1)) * plotW;
+                    const y = padTop + plotH - ((val - minVal) / span) * plotH;
+                    return { x, y };
+                });
+
+                if (pontos.length > 1) {
+                    ctx.beginPath();
+                    ctx.moveTo(pontos[0].x, padTop + plotH);
+                    pontos.forEach(pt => ctx.lineTo(pt.x, pt.y));
+                    ctx.lineTo(pontos[pontos.length - 1].x, padTop + plotH);
+                    ctx.closePath();
+                    ctx.fillStyle = corArea;
+                    ctx.fill();
+                }
+
+                ctx.beginPath();
+                pontos.forEach((pt, idx) => {
+                    if (idx === 0) ctx.moveTo(pt.x, pt.y);
+                    else ctx.lineTo(pt.x, pt.y);
+                });
+                ctx.strokeStyle = corLinha;
+                ctx.lineWidth = 2;
+                ctx.lineJoin = 'round';
+                ctx.stroke();
+
+                const ultimo = pontos[pontos.length - 1];
+                ctx.beginPath();
+                ctx.arc(ultimo.x, ultimo.y, 3.5, 0, Math.PI * 2);
+                ctx.fillStyle = corLinha;
+                ctx.fill();
+
+                if (labels && labels.length > 0) {
+                    const fmtHora = ts => (ts && ts.length >= 19 ? ts.slice(11) : (ts || ''));
+                    ctx.fillStyle = '#a89f8e';
+                    ctx.textBaseline = 'top';
+                    const yLabel = padTop + plotH + 6;
+
+                    ctx.textAlign = 'left';
+                    ctx.fillText(fmtHora(labels[0]), padLeft, yLabel);
+
+                    if (labels.length >= 3) {
+                        const midIdx = Math.floor((labels.length - 1) / 2);
+                        ctx.textAlign = 'center';
+                        ctx.fillText(fmtHora(labels[midIdx]), padLeft + plotW / 2, yLabel);
+                    }
+
+                    if (labels.length >= 2) {
+                        ctx.textAlign = 'right';
+                        ctx.fillText(fmtHora(labels[labels.length - 1]), largura - padRight, yLabel);
+                    }
+                }
+            }
+
+            function renderizarTodosGraficos() {
+                if (!TEM_LEITURAS) return;
+                desenharSerie('peso', seriesAtuais.labels, seriesAtuais.pesos, '#c9823f', 'rgba(201, 130, 63, 0.12)');
+                desenharSerie('freqhz', seriesAtuais.labels, seriesAtuais.freqhz, '#6fa393', 'rgba(111, 163, 147, 0.12)');
+            }
+
+            function atualizarTabela(leituras) {
+                const tbody = document.getElementById('leituras-tbody');
+                if (!tbody || !Array.isArray(leituras)) return;
+                tbody.textContent = '';
+
+                leituras.forEach(l => {
+                    const tr = document.createElement('tr');
+
+                    const tdTs = document.createElement('td');
+                    tdTs.className = 'mono';
+                    tdTs.textContent = l.timestamp || '';
+
+                    const tdMat = document.createElement('td');
+                    tdMat.textContent = l.material || '';
+
+                    const tdPeso = document.createElement('td');
+                    tdPeso.className = 'num mono';
+                    tdPeso.textContent = Number(l.peso || 0).toFixed(2);
+
+                    const tdFreq = document.createElement('td');
+                    tdFreq.className = 'num mono';
+                    tdFreq.textContent = Number(l.frequencia_hz || 0).toFixed(2);
+
+                    const tdPres = document.createElement('td');
+                    tdPres.className = 'center';
+                    const tag = document.createElement('span');
+                    tag.className = l.presenca === 1 ? 'tag tag-sim' : 'tag tag-nao';
+                    tag.textContent = l.presenca === 1 ? 'Sim' : 'Não';
+                    tdPres.appendChild(tag);
+
+                    tr.append(tdTs, tdMat, tdPeso, tdFreq, tdPres);
+                    tbody.appendChild(tr);
+                });
+            }
+
+            function atualizarSeletorMateriais(materiais) {
+                const select = document.getElementById('material');
+                if (!select || !Array.isArray(materiais)) return;
+                const existentes = new Set(Array.from(select.options).map(o => o.value));
+                materiais.forEach(mat => {
+                    if (!existentes.has(mat)) {
+                        const opt = document.createElement('option');
+                        opt.value = mat;
+                        opt.textContent = mat;
+                        select.appendChild(opt);
+                    }
+                });
+            }
+
+            function atualizarPainel(dados) {
+                if (!TEM_LEITURAS && dados.total_leituras > 0) {
+                    window.location.reload();
+                    return;
+                }
+
+                const setTexto = (id, texto) => {
+                    const el = document.getElementById(id);
+                    if (el) el.textContent = texto;
+                };
+
+                const pesoAtual = Number(dados.peso_atual || 0).toFixed(2);
+                const freqAtual = Number(dados.freq_atual || 0).toFixed(2);
+                const rpm = Number(dados.fan_rpm || 0);
+
+                setTexto('meta-total', String(dados.total_leituras));
+                setTexto('meta-ultima', dados.ultimo_timestamp || '—');
+                setTexto('val-peso', pesoAtual);
+                setTexto('stat-peso-avg', Number(dados.avg_peso || 0).toFixed(2) + ' g');
+                setTexto('val-freq', freqAtual);
+                setTexto('stat-freq-avg', Number(dados.avg_freqhz || 0).toFixed(2) + ' Hz');
+                setTexto('stat-presenca', Number(dados.presenca_pct || 0).toFixed(1) + '%');
+                setTexto('rpm-value', String(rpm));
+                setTexto('stat-total', String(dados.total_leituras));
+                setTexto('chart-peso-atual', pesoAtual + ' g');
+                setTexto('chart-freq-atual', freqAtual + ' Hz');
+
+                const elPres = document.getElementById('val-presenca');
+                if (elPres) {
+                    const detectada = dados.presenca_atual === 1;
+                    elPres.textContent = detectada ? 'Detectada' : 'Ausente';
+                    elPres.className = detectada ? 'state-on' : 'state-off';
+                }
+
+                const elFan = document.getElementById('fan-icon');
+                if (elFan) elFan.classList.toggle('fan-svg--spin', rpm > 0);
+
+                const elDot = document.getElementById('status-dot');
+                const elStatus = document.getElementById('status-text');
+                if (elDot) {
+                    elDot.classList.toggle('status-dot--live', Boolean(dados.coletor_ativo));
+                    elDot.classList.toggle('status-dot--idle', !dados.coletor_ativo);
+                }
+                if (elStatus) {
+                    if (dados.coletor_ativo) {
+                        elStatus.textContent = 'Coletando · ao vivo';
+                    } else if (dados.ultimo_timestamp) {
+                        elStatus.textContent = 'Coletor inativo · ' + dados.ultimo_timestamp;
+                    } else {
+                        elStatus.textContent = 'Aguardando leituras';
+                    }
+                }
+
+                atualizarSeletorMateriais(dados.materiais);
+
+                seriesAtuais = {
+                    labels: dados.datas || [],
+                    pesos: dados.pesos || [],
+                    freqhz: dados.freqhz || []
+                };
+                renderizarTodosGraficos();
+
+                if (PAGINA_ATUAL === 1) {
+                    atualizarTabela(dados.leituras);
+                }
+            }
+
+            if (TEM_LEITURAS) {
+                renderizarTodosGraficos();
+                window.addEventListener('resize', renderizarTodosGraficos);
+            }
+
+            let emRequisicao = false;
+            setInterval(async () => {
+                if (emRequisicao || document.hidden) return;
+                emRequisicao = true;
+                try {
+                    const params = new URLSearchParams({
+                        material: MATERIAL_ATUAL,
+                        pagina: String(PAGINA_ATUAL)
+                    });
+                    const resp = await fetch(API_URL + '?' + params.toString(), { cache: 'no-store' });
+                    if (resp.ok) {
+                        const dados = await resp.json();
+                        atualizarPainel(dados);
+                    }
+                } catch (_err) {
+                    // Mantém últimos dados visíveis em falha temporária de rede/servidor
+                } finally {
+                    emRequisicao = false;
+                }
+            }, 2000);
+        })();
+    </script>
+</body>
+</html>
